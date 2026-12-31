@@ -1,0 +1,20 @@
+[package]
+name = "rusty-wave-engine"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+flacenc = { version = "0.4", default-features = false }
+md-5 = "0.10"
+rustfft = "6"
+symphonia = { version = "0.5", features = ["all"] }
+tempfile = "3"
+windows = { version = "0.62", features = [
+    "Win32_Media_Audio", "Win32_Media_MediaFoundation",
+    "Win32_Storage_FileSystem", "Win32_System_WindowsProgramming",
+    "Win32_System_Com_StructuredStorage", "Win32_System_Variant",
+] }
