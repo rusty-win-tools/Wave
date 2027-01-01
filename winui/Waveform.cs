@@ -22,6 +22,8 @@ public sealed partial class MainWindow
     private readonly Canvas _overview = new() { Height = 38, Background = new SolidColorBrush(Colors.Transparent) };
     private readonly ContentControl _timelineFocus = new() { IsTabStop = true, HorizontalContentAlignment = HorizontalAlignment.Stretch };
     private readonly Rectangle _highlight = new() { IsHitTestVisible = false, Opacity = .24 };
+    private readonly Rectangle _startGrip = new() { IsHitTestVisible = false, Width = 8, Height = 12, RadiusX = 2, RadiusY = 2 };
+    private readonly Rectangle _endGrip = new() { IsHitTestVisible = false, Width = 8, Height = 12, RadiusX = 2, RadiusY = 2 };
     private readonly Rectangle _playhead = new() { IsHitTestVisible = false, Width = 2 };
     private readonly Rectangle _viewport = new() { IsHitTestVisible = false, Height = 38, StrokeThickness = 2 };
     private readonly Rectangle _cursorMark = new() { IsHitTestVisible = false, Width = 2, Height = 38 };
@@ -30,6 +32,8 @@ public sealed partial class MainWindow
     private readonly NumberBox _endFrame = Number("End frame", 0, 0, 1);
     private readonly NumberBox _cursorFrame = Number("Cursor frame", 0, 0, 1);
     private readonly TextBlock _span = Note("");
+    private readonly TextBlock _range = Note("");
+    private readonly ContentControl _zoomSelection = new();
     private readonly Slider _pan = new() { Minimum = 0, Maximum = 1, StepFrequency = 1 };
     private readonly DispatcherTimer _panTimer = new() { Interval = TimeSpan.FromMilliseconds(120) };
     private readonly DispatcherTimer _edgeTimer = new() { Interval = TimeSpan.FromMilliseconds(40) };
@@ -55,6 +59,8 @@ public sealed partial class MainWindow
         AutomationProperties.SetName(_ruler, "Time ruler. Drag to seek, or enable Scrub audio to hear short bursts.");
         AutomationProperties.SetName(_overview, "Overview. Drag to pan a zoomed timeline.");
         ToolTipService.SetToolTip(_displayGain, "Magnify the waveform without affecting audio.");
+        ToolTipService.SetToolTip(_ruler, "Drag to seek. Turn on Scrub audio to hear short bursts.");
+        ToolTipService.SetToolTip(_overview, "Drag to pan the visible range.");
         _displayGain.Click += (_, _) =>
         {
             _gain = _gain == 8 ? 1 : _gain * 2;
@@ -127,15 +133,25 @@ public sealed partial class MainWindow
             int start = (int)_pan.Value;
             if (!_working) await GuardAsync(() => ViewWaveAsync(start, start + _viewEnd - _viewStart));
         };
+        Button ZoomButton(string text, string description, Func<Task> action)
+        {
+            var button = ActionButton(text, action);
+            AutomationProperties.SetName(button, description);
+            ToolTipService.SetToolTip(button, description);
+            return button;
+        }
+        _zoomSelection.Content = ZoomButton("Selection", "Zoom to selection", () => ViewWaveAsync(_start, _end));
         _timelineFocus.Content = WaveStack(_ruler, _plot, _overview);
-        return WaveStack(_timelineFocus, _pan, _span,
-            WaveRow(ActionButton("All", SelectAllAsync), ActionButton("Deselect", ClearSelectionAsync),
-                ActionButton("−", () => ZoomAsync(2)), ActionButton("+", () => ZoomAsync(.5)),
-                ActionButton("Selection", () => _start < _end ? ViewWaveAsync(_start, _end)
-                    : throw new InvalidOperationException("Select some audio first.")),
-                ActionButton("Fit", () => ViewWaveAsync(0, _clip?.Frames ?? 0)), ActionButton("1:1", OneToOneAsync), _displayGain),
-            WaveRow(_cursorFrame, _startFrame, _endFrame), WaveRow(_seconds, _follow, _scrubAudio),
-            Note("Drag the waveform or its selection edges. Shift+click extends. Drag the ruler to seek. Wheel zooms; Shift+wheel pans. Drag a number’s label to move by frames."));
+        _range.TextAlignment = TextAlignment.Right;
+        var zoom = RustyUi.Toolbar(
+            ZoomButton("−", "Zoom out", () => ZoomAsync(2)), ZoomButton("+", "Zoom in", () => ZoomAsync(.5)),
+            ZoomButton("Fit", "Fit the whole clip (0)", () => ViewWaveAsync(0, _clip?.Frames ?? 0)),
+            _zoomSelection, ZoomButton("1:1", "One frame per screen point", OneToOneAsync), _displayGain,
+            ActionButton("Select all", SelectAllAsync), ActionButton("Deselect", ClearSelectionAsync));
+        var positions = RustyUi.Tiles(new[] { _cursorFrame, _startFrame, _endFrame }, 152, 3);
+        var navigation = RustyUi.Toolbar(_seconds, _follow, _scrubAudio);
+        return WaveStack(_timelineFocus, _pan, RustyUi.Pair(_span, _range, 505), zoom, positions, navigation,
+            Note("Drag to select or adjust an edge. Shift+click extends. Wheel zooms; Shift+wheel pans. Drag number labels to move by frames."));
     }
 
     private void AttachFrameDrag(NumberBox box)
@@ -225,7 +241,7 @@ public sealed partial class MainWindow
         _settingRange = false;
         _selectionOnly.IsEnabled = _end > _start;
         if (_end == _start) _selectionOnly.IsChecked = false;
-        _selectedCommands.IsEnabled = _learnPrint.IsEnabled = _start < _end;
+        _selectedCommands.IsEnabled = _learnPrint.IsEnabled = _zoomSelection.IsEnabled = _start < _end;
         _trimSelection.IsEnabled = _end - _start < frames;
         _pasteSelection.IsEnabled = _clip.Clipboard != null;
         if (!_playing || selected != _end - _start) ShowConversion();
@@ -345,26 +361,40 @@ public sealed partial class MainWindow
             _plot.Children.Add(lane);
         }
         _highlight.Fill = accent;
-        _playhead.Fill = foreground;
+        _startGrip.Fill = _endGrip.Fill = _playhead.Fill = _file.Foreground;
         _playhead.Height = _highlight.Height = _plot.Height;
+        Canvas.SetTop(_endGrip, _plot.Height - _endGrip.Height);
         _plot.Children.Add(_highlight);
         _plot.Children.Add(_playhead);
+        _plot.Children.Add(_startGrip);
+        _plot.Children.Add(_endGrip);
         DrawSelection();
     }
 
     private void DrawSelection()
     {
         double X(int frame) => Math.Clamp((frame - _viewStart) / (double)Math.Max(1, _viewEnd - _viewStart), 0, 1) * _plot.ActualWidth;
+        void PlaceGrip(Rectangle grip, int frame)
+        {
+            grip.Visibility = ShowIf(_start < _end && frame >= _viewStart && frame <= _viewEnd);
+            Canvas.SetLeft(grip, Math.Clamp(X(frame) - grip.Width / 2, 0, Math.Max(0, _plot.ActualWidth - grip.Width)));
+        }
+        PlaceGrip(_startGrip, _start);
+        PlaceGrip(_endGrip, _end);
         Canvas.SetLeft(_highlight, X(_start));
         _highlight.Width = Math.Max(0, X(_end) - X(_start));
-        Canvas.SetLeft(_playhead, X(_cursor));
+        Canvas.SetLeft(_playhead, Math.Min(X(_cursor), Math.Max(0, _plot.ActualWidth - _playhead.Width)));
         _playhead.Visibility = ShowIf(_cursor >= _viewStart && _cursor <= _viewEnd);
         double overviewScale = _overview.ActualWidth / Math.Max(1, _clip?.Frames ?? 0);
         Canvas.SetLeft(_selectionMark, _start * overviewScale);
         _selectionMark.Width = (_end - _start) * overviewScale;
         Canvas.SetLeft(_cursorMark, _cursor * overviewScale);
-        string selection = _end == _start ? "No selection · effects target whole clip"
-            : $"Selection: {Stamp(_end - _start)} · {_end - _start:N0} frames";
-        _span.Text = $"{Stamp(_viewStart)} – {Stamp(_viewEnd)}   |   {selection}";
+        _span.Text = $"View  {Stamp(_viewStart)} – {Stamp(_viewEnd)}";
+        string selection = _end == _start ? "No selection"
+            : $"Selected  {Stamp(_end - _start)} · {_end - _start:N0} frames";
+        if (_range.Text == selection) return;
+        _range.Text = selection;
+        _editRange.Text = _end > _start ? selection : "Select audio on the waveform or enter a start and end. End is exclusive.";
+        _effectRange.Text = _noiseRange.Text = _end > _start ? selection : "Target: whole clip";
     }
 }

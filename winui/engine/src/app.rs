@@ -425,7 +425,7 @@ impl Engine {
                     .open(crate::data_dir()?.join("session.lock"))?;
                 session
                     .try_lock()
-                    .context("Another Wave preview is open. Use its window or close it first.")?;
+                    .context("Another Wave window is open. Use its window or close it first.")?;
                 self.session = Some(session);
             }
             return self.launch(move |progress| {
