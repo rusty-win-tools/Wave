@@ -23,11 +23,14 @@ public sealed partial class MainWindow
     private readonly ProgressBar _progress = new() { Maximum = 1 };
     private readonly TextBlock _stage = Caption("");
     private readonly StackPanel _editor = new() { Spacing = 12 };
-    private readonly Grid _inspector = new() { RowSpacing = 12, ColumnSpacing = 12 };
+    private readonly ContentControl _toolbox = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Top };
+    private readonly ContentControl _openCommand = new() { Visibility = Visibility.Collapsed };
     private readonly StackPanel _history = new() { Spacing = 8 };
     private readonly TextBlock _file = Heading("");
     private readonly TextBlock _format = Note("");
-    private readonly TextBlock _levels = Note("");
+    private readonly StackPanel _levels = new() { Spacing = 4 };
+    private readonly TextBlock _changeNotice = Note("Unsaved changes · Export the whole clip before closing.");
+    private readonly TextBlock _editRange = Note(""), _effectRange = Note(""), _noiseRange = Note("");
     private readonly TextBlock _clipboard = Note("");
     private readonly TextBlock _print = Note("");
     private readonly ContentControl _selectedCommands = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch };
@@ -39,21 +42,21 @@ public sealed partial class MainWindow
     private readonly TextBlock _effectHint = Note("");
     private readonly ComboBox _effectType = Choice("Effect", "Gain", "Peak normalize", "Fade in", "Fade out", "Compressor",
         "High-pass filter", "Hum notch", "Remove DC offset", "Reverse", "Silence", "Invert polarity", "Swap stereo channels", "Low rumble cut");
-    private readonly TextBlock _clock = Caption("");
-    private readonly TextBlock _playPeak = Caption("");
-    private readonly Slider _monitor = new() { Minimum = -60, Maximum = 0, Value = -12, Width = 155, StepFrequency = .1 };
+    private readonly TextBlock _clock = RustyUi.Cell("", numeric: true);
+    private readonly TextBlock _playPeak = RustyUi.Cell("", numeric: true, muted: true);
+    private readonly Slider _monitor = new() { Minimum = -60, Maximum = 0, Value = -12, StepFrequency = .1 };
     private readonly CheckBox _loop = new() { Content = "Loop" };
     private readonly CheckBox _usePrint = new() { Content = "Use learned noise print" };
     private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromMilliseconds(40) };
     private readonly ProgressBar[] _channelBars = [new() { Maximum = 1 }, new() { Maximum = 1 }];
+    private readonly Grid _playMeters = new() { Visibility = Visibility.Collapsed };
     private readonly StackPanel _lastSaved = new() { Spacing = 6 };
-    private readonly List<FrameworkElement> _tools = [];
     private readonly TextBox _outputName = new() { Header = "New name (without extension)" };
     private readonly TextBlock _renderName = Note("");
     private string _suggestedName = "";
     private readonly CheckBox _selectionOnly = new() { Content = "Export selection only" };
     private readonly NumberBox _rate = Number("Sample rate (Hz)", 48000, 8000, 192000);
-    private readonly ComboBox _commonRates = new() { Header = "Presets", PlaceholderText = "Custom rate", MinWidth = 125 };
+    private readonly ComboBox _commonRates = new() { Header = "Presets", PlaceholderText = "Custom rate", HorizontalAlignment = HorizontalAlignment.Stretch };
     private readonly ComboBox _layout = Choice("Channels", "Mono", "Stereo");
     private readonly ComboBox _encoding = Choice("Encoding", "WAV · PCM 16-bit", "WAV · PCM 24-bit", "WAV · Float 32-bit",
         "FLAC · 16-bit", "FLAC · 24-bit", "AIFF · PCM 16-bit", "AIFF · PCM 24-bit", "MP3", "M4A · AAC");
@@ -74,29 +77,23 @@ public sealed partial class MainWindow
         return panel;
     }
 
-    private static WaveWrap WaveRow(params UIElement[] items)
-    {
-        var panel = new WaveWrap();
-        foreach (var element in items) panel.Children.Add(element);
-        return panel;
-    }
-
     private static TextBlock Note(string text)
     {
         var caption = Caption(text);
         caption.TextWrapping = TextWrapping.Wrap;
+        caption.TextTrimming = TextTrimming.None;
         return caption;
     }
 
     private static NumberBox Number(string name, double value, double min, double max) => new()
     {
-        Header = name, Minimum = min, Maximum = max, Value = value, Width = 148,
+        Header = name, Minimum = min, Maximum = max, Value = value, HorizontalAlignment = HorizontalAlignment.Stretch,
         SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact
     };
 
     private static ComboBox Choice(string label, params string[] choices)
     {
-        var box = new ComboBox { Header = label, MinWidth = 145 };
+        var box = new ComboBox { Header = label, HorizontalAlignment = HorizontalAlignment.Stretch };
         foreach (var text in choices) box.Items.Add(text);
         box.SelectedIndex = 0;
         return box;
@@ -145,20 +142,22 @@ public sealed partial class MainWindow
             await CallAsync(new { op = "cancel" });
             _stage.Text = "Cancelling…";
         });
-        _work.Children.Add(_stage);
-        _work.Children.Add(_progress);
-        _work.Children.Add(cancel);
+        AutomationProperties.SetName(_progress, "Audio processing progress");
+        _work.Children.Add(RustyUi.Pair(WaveStack(_stage, _progress), cancel, 460, 1.8));
         _studio.Children.Add(_work);
         _studio.Children.Add(_controls);
-        _controls.Content = _editor;
-        _editor.Children.Add(Card(WaveStack(Heading("Edit a local audio file"),
-            Note("Open or drop one mono or stereo audio file, select a range, preview effects and export a new file. The original is never modified. Playback only starts when you ask."),
-            Note("WAV, AIFF, FLAC, MP3, AAC, M4A, Ogg Vorbis and more  ·  8–192 kHz  ·  512 MiB decoded limit"),
-            ActionButton("Open audio", OpenWaveAsync, true))));
-        _editor.Children.Add(_inspector);
-        _inspector.Visibility = Visibility.Collapsed;
+        _openCommand.Content = ActionButton("Open audio", OpenWaveAsync);
+        _controls.Content = Card(RustyUi.Pair(WaveStack(Heading("Drop one audio file here"),
+            Note("Open a local mono or stereo file to edit its waveform. Playback starts only when requested. Exports always create a new file."),
+            Note("WAV, AIFF, FLAC, MP3, AAC, M4A, Ogg Vorbis and more · 8–192 kHz · 512 MiB decoded limit")),
+            ActionButton("Open audio", OpenWaveAsync, true), 540, 2.4));
         _file.TextWrapping = TextWrapping.Wrap;
+        _file.TextTrimming = TextTrimming.None;
         _play = ActionButton("Play", PlayWaveAsync, true);
+        _play.MinWidth = 68;
+        ToolTipService.SetToolTip(_play, "Play or pause (Space)");
+        ToolTipService.SetToolTip(_undoButton, "Undo (Ctrl+Z)");
+        ToolTipService.SetToolTip(_redoButton, "Redo (Ctrl+Y)");
         _undoButton.Click += async (_, _) => await GuardAsync(() => HistoryAsync(-1));
         _redoButton.Click += async (_, _) => await GuardAsync(() => HistoryAsync(1));
         _loop.Click += async (_, _) => await GuardAsync(async () =>
@@ -167,43 +166,45 @@ public sealed partial class MainWindow
             await StopWaveAsync(false);
             await PlayWaveAsync();
         });
-        var monitorLabel = Caption("Monitor −12 dB");
-        _monitor.ValueChanged += (_, _) => monitorLabel.Text = $"Monitor {_monitor.Value:F1} dB";
+        var monitorLabel = RustyUi.Cell($"{_monitor.Value:F1} dB", numeric: true);
+        monitorLabel.MinWidth = 66;
+        _monitor.ValueChanged += (_, _) => monitorLabel.Text = $"{_monitor.Value:F1} dB";
         AutomationProperties.SetName(_monitor, "Monitor level in decibels");
         ToolTipService.SetToolTip(_monitor, "Playback level only. The rendered file is not affected.");
         var stop = ActionButton("Stop", () => StopWaveAsync(true));
         for (int i = 0; i < _channelBars.Length; i++)
             AutomationProperties.SetName(_channelBars[i], i == 0 ? "Left or mono playback peak" : "Right playback peak");
-        var timeline = WaveStack(_file, _format,
-            WaveRow(_play, stop, _loop, _clock, _playPeak),
-            WaveRow(monitorLabel, _monitor, _undoButton, _redoButton),
-            WaveStack(_channelBars),
-            BuildTimeline(), _levels);
-        _inspector.ColumnDefinitions.Add(new ColumnDefinition());
-        _inspector.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(0) });
-        _inspector.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        _inspector.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        var waveform = Card(timeline);
+        var identity = WaveStack(_file, _format, _changeNotice);
+        identity.Spacing = 3;
+        var history = RustyUi.Toolbar(_undoButton, _redoButton);
+        history.HorizontalAlignment = HorizontalAlignment.Right;
+        var transport = Row(RustyUi.Toolbar(_play, stop, _loop), new Grid(), _clock);
+        var monitor = Row(RustyUi.Cell("Monitor", muted: true), _monitor, monitorLabel);
+        _editor.Children.Add(RustyUi.Pair(identity, history, 575, 2.6));
+        _editor.Children.Add(RustyUi.Inset(RustyUi.Pair(transport, monitor, 665, 1.1)));
+        var peaks = WaveStack(_channelBars);
+        peaks.Spacing = 4;
+        peaks.VerticalAlignment = VerticalAlignment.Center;
+        _playMeters.Children.Add(Row(Caption("Playback peak"), peaks, _playPeak));
+        _playPeak.MinWidth = 85;
+        var waveform = Card(WaveStack(_playMeters, BuildTimeline(), _levels));
         waveform.VerticalAlignment = VerticalAlignment.Top;
-        _inspector.Children.Add(waveform);
-        _inspector.SizeChanged += (_, args) => ArrangeInspector(args.NewSize.Width);
-        void Page(string title, string icon, FrameworkElement tools)
+        _editor.Children.Add(RustyUi.Pair(waveform, _toolbox, WideEditor, 1.72));
+        PageSurface.SizeChanged += (_, args) => _plot.Height = Math.Clamp(args.NewSize.Height * .29, 150, 340);
+        _plot.Height = Math.Clamp(PageSurface.ActualHeight * .29, 150, 340);
+        void Page(string title, string icon, FrameworkElement tools, bool focusTools = true)
         {
             var slot = new StackPanel();
-            _tools.Add(tools);
-            tools.VerticalAlignment = VerticalAlignment.Top;
-            Grid.SetRow(tools, 1);
-            _inspector.Children.Add(tools);
             AddPage(title, icon, new ScrollViewer { Content = slot }, () =>
             {
                 if (_studio.Parent is Panel parent) parent.Children.Remove(_studio);
                 slot.Children.Add(_studio);
-                foreach (var item in _tools) item.Visibility = ShowIf(item == tools);
-                if (_clip != null && _inspector.ActualWidth < WideEditor) tools.StartBringIntoView();
+                _toolbox.Content = tools;
+                if (focusTools && _clip != null && _editor.ActualWidth < WideEditor) tools.StartBringIntoView();
                 return Task.CompletedTask;
-            }, ActionButton("Open audio", OpenWaveAsync));
+            }, _openCommand);
         }
-        Page("Editor", "\uE8C8", EditTools());
+        Page("Editor", "\uE8C8", EditTools(), focusTools: false);
         Page("Noise removal", "\uE9D9", NoiseTools());
         Page("Effects", "\uE9E9", EffectTools());
         Page("Convert & export", "\uE898", ExportTools());
@@ -213,18 +214,7 @@ public sealed partial class MainWindow
         Root.KeyDown += WaveKeyDown;
     }
 
-    private const double WideEditor = 870;
-
-    private void ArrangeInspector(double width)
-    {
-        bool wide = width >= WideEditor;
-        _inspector.ColumnDefinitions[1].Width = new GridLength(wide ? 328 : 0);
-        foreach (var tools in _tools)
-        {
-            Grid.SetRow(tools, wide ? 0 : 1);
-            Grid.SetColumn(tools, wide ? 1 : 0);
-        }
-    }
+    private const double WideEditor = 850;
 
     partial void OnPreviewClosed()
     {
@@ -292,8 +282,11 @@ public sealed partial class MainWindow
                     return;
                 }
                 _clip = clip;
-                _editor.Children[0].Visibility = Visibility.Collapsed;
-                _inspector.Visibility = Visibility.Visible;
+                if (old == null)
+                {
+                    _controls.Content = _editor;
+                    _openCommand.Visibility = Visibility.Visible;
+                }
                 bool replaced = opening && old?.Revision != clip.Revision;
                 if (replaced)
                 {
@@ -313,9 +306,9 @@ public sealed partial class MainWindow
                     : $"Learned print · RMS {clip.Noise} dBFS";
                 _file.Text = Path.GetFileName(clip.Source);
                 ToolTipService.SetToolTip(_file, clip.Source);
-                _format.Text = $"{clip.Codec}  ·  {clip.Rate:N0} Hz  ·  {(clip.Channels == 1 ? "Mono" : "Stereo")}  ·  {clip.Frames:N0} frames  ·  {Stamp(clip.Frames)}"
-                    + (clip.Saved ? "" : "\nUnsaved changes · Export the whole clip before closing.");
-                _levels.Text = string.Join("   |   ", clip.Levels) + (clip.Overs > 0 ? $"  ·  {clip.Overs:N0} samples over 0 dBFS" : "");
+                _format.Text = $"{clip.Codec}  ·  {clip.Rate:N0} Hz  ·  {(clip.Channels == 1 ? "Mono" : "Stereo")}  ·  {clip.Frames:N0} frames  ·  {Stamp(clip.Frames)}";
+                _changeNotice.Visibility = ShowIf(!clip.Saved);
+                ShowLevels(clip);
                 _clipboard.Text = clip.Clipboard == null ? "Wave clipboard empty" : $"Copied audio · {clip.Clipboard}";
                 ShowHistory(clip);
                 ShowExportResult(clip.LastExport);
@@ -346,6 +339,27 @@ public sealed partial class MainWindow
     private string Stamp(int frame) => TimeSpan.FromMilliseconds(
         Math.Round(frame * 1000d / (_clip?.Rate ?? 1), MidpointRounding.AwayFromZero)).ToString(@"hh\:mm\:ss\.fff");
 
+    private void ShowLevels(ClipState clip)
+    {
+        static Grid Reading(string channel, string peak, string rms, bool header = false) =>
+            RustyUi.Cells((RustyUi.Cell(channel, muted: header), 1),
+                (RustyUi.Cell(peak, numeric: true, muted: header), 1),
+                (RustyUi.Cell(rms, numeric: true, muted: header), 1));
+
+        _levels.Children.Clear();
+        var readings = clip.Levels.Select(text => text.Split(" · ")).ToArray();
+        if (readings.All(parts => parts.Length == 3 && parts[1].StartsWith("Peak ", StringComparison.Ordinal)
+            && parts[2].StartsWith("RMS ", StringComparison.Ordinal)))
+        {
+            _levels.Children.Add(Reading("Whole clip", "Peak", "RMS", true));
+            foreach (var parts in readings)
+                _levels.Children.Add(Reading(parts[0], parts[1][5..], parts[2][4..]));
+        }
+        else foreach (string text in clip.Levels) _levels.Children.Add(Note(text));
+        if (clip.Overs > 0)
+            _levels.Children.Add(Note($"{clip.Overs:N0} samples over 0 dBFS · Normalize before integer or lossy export."));
+    }
+
     private async Task<bool> AllowListeningAsync()
     {
         if (!_allowed)
@@ -370,6 +384,7 @@ public sealed partial class MainWindow
         _playing = playing;
         if (_play != null) _play.Content = playing ? "Pause" : "Play";
         _loop.IsEnabled = !playing || !_effectPreview;
+        _playMeters.Visibility = ShowIf(playing);
         for (int i = 0; i < _channelBars.Length; i++)
             _channelBars[i].Visibility = ShowIf(playing && i < _clip?.Channels);
         if (playing) _timer.Start();
@@ -422,19 +437,22 @@ public sealed partial class MainWindow
     {
         var seconds = Number("Silence (seconds)", 1, .001, 600);
         seconds.SmallChange = .01;
-        _selectedCommands.Content = WaveRow(ActionButton("Cut", () => EditAsync("cut")),
+        _selectedCommands.Content = RustyUi.Toolbar(ActionButton("Cut", () => EditAsync("cut")),
             ActionButton("Copy", () => EditAsync("copy")), ActionButton("Delete", () => EditAsync("delete")),
             _trimSelection, ActionButton("Silence", () => EditAsync("silence")));
         _trimSelection.Content = ActionButton("Trim to selection", () => EditAsync("trim"), true);
         _pasteSelection.Content = ActionButton("Paste", () => EditAsync("paste"));
-        return Card(WaveStack(Heading("Selection"),
-            Note("Drag across the waveform or enter frame numbers above. End is exclusive. Copy and paste use Wave’s own clipboard, even across files."),
-            _selectedCommands, _pasteSelection, _clipboard,
-            Note("Silence keeps the duration. Delete closes the gap. Insert adds time without replacing audio."),
-            WaveRow(seconds, ActionButton("Insert at cursor", () => RunWaveAsync(new
-            {
-                op = "edit", action = "insert", seconds = NumberValue(seconds), revision = Revision, location = Location
-            })))));
+        var insert = ActionButton("Insert at cursor", () => RunWaveAsync(new
+        {
+            op = "edit", action = "insert", seconds = NumberValue(seconds), revision = Revision, location = Location
+        }));
+        insert.VerticalAlignment = VerticalAlignment.Bottom;
+        var selection = Card(WaveStack(Heading("Selection"), _editRange, _selectedCommands,
+            Note("Silence keeps the duration. Delete closes the gap."),
+            RustyUi.Inset(WaveStack(_clipboard, _pasteSelection, Note("Wave’s audio clipboard works across files.")))));
+        var silence = Card(WaveStack(Heading("Insert silence"), RustyUi.Pair(seconds, insert, 285),
+            Note("Adds time at the cursor without replacing audio.")));
+        return RustyUi.Pair(selection, silence, 640);
     }
 
     private async Task EditAsync(string action)
@@ -443,9 +461,9 @@ public sealed partial class MainWindow
         await RunWaveAsync(new { op = action == "copy" ? "copy" : "edit", action, revision = Revision, location = Location });
     }
 
-    private WaveWrap EffectCommands(Func<object> options)
+    private Panel EffectCommands(Func<object> options)
     {
-        return WaveRow(ActionButton("Preview up to 8 s", async () =>
+        return RustyUi.Toolbar(ActionButton("Preview up to 8 s", async () =>
         {
             if (!await AllowListeningAsync()) return;
             _effectPreview = true;
@@ -466,16 +484,20 @@ public sealed partial class MainWindow
             RunWaveAsync(new { op = "learn", revision = Revision, location = Location }, learning: true));
         _applyNoise.Content = EffectCommands(() => new { kind = "noise", amount = NumberValue(reduction), sensitivity = NumberValue(sensitivity),
             smoothing = WholeNumber(smoothing), usePrint = _usePrint.IsChecked == true });
-        return Card(WaveStack(Heading("Background noise"),
-            Note("Select steady room tone or hiss (ideally 0.5 s or more) and learn a print. Learning clears the selection. Use a new selection or reduce the whole clip."),
-            _learnPrint, _usePrint, _print, WaveRow(reduction, sensitivity, smoothing),
-            _applyNoise, ActionButton("Reset settings", () =>
-            {
-                reduction.Value = 18;
-                sensitivity.Value = 6;
-                smoothing.Value = 2;
-                return Task.CompletedTask;
-            }), Note("Uncheck Use learned noise print for automatic estimation. Reduce sensitivity if speech sounds watery.")));
+        var learn = Card(WaveStack(Heading("Noise print"),
+            Note("Select steady room tone or hiss, ideally 0.5 s or more. Learning clears the selection."),
+            _learnPrint, _usePrint, _print));
+        var reset = ActionButton("Reset settings", () =>
+        {
+            reduction.Value = 18;
+            sensitivity.Value = 6;
+            smoothing.Value = 2;
+            return Task.CompletedTask;
+        });
+        var reduce = Card(WaveStack(Heading("Reduction"), _noiseRange,
+            RustyUi.Tiles(new[] { reduction, sensitivity, smoothing }, 130, 3),
+            _applyNoise, reset, Note("Uncheck Use learned noise print for automatic estimation. Lower sensitivity if speech sounds watery.")));
+        return RustyUi.Pair(learn, reduce, 640);
     }
 
     private FrameworkElement EffectTools()
@@ -493,7 +515,8 @@ public sealed partial class MainWindow
             notch.Value = hz;
             return Task.CompletedTask;
         });
-        var mains = WaveRow(Preset(50), Preset(60));
+        var compressor = RustyUi.Tiles(new[] { threshold, ratio, makeup }, 130, 3);
+        var mains = RustyUi.Pair(notch, RustyUi.Toolbar(Preset(50), Preset(60)), 300);
         var curve = new CheckBox { Content = "Equal-power fade" };
         void Update()
         {
@@ -501,9 +524,9 @@ public sealed partial class MainWindow
             gain.Visibility = ShowIf(index == 0);
             target.Visibility = ShowIf(index == 1);
             curve.Visibility = ShowIf(index is 2 or 3);
-            threshold.Visibility = ratio.Visibility = makeup.Visibility = ShowIf(index == 4);
+            compressor.Visibility = ShowIf(index == 4);
             cutoff.Visibility = ShowIf(index == 5);
-            notch.Visibility = mains.Visibility = ShowIf(index == 6);
+            mains.Visibility = ShowIf(index == 6);
             UpdateEffectScope();
         }
         _effectType.SelectionChanged += (_, _) => Update();
@@ -519,15 +542,15 @@ public sealed partial class MainWindow
                 makeup = index == 4 ? NumberValue(makeup) : 0, curved = curve.IsChecked == true };
         });
         Update();
-        return Card(WaveStack(Heading("Shape the sound"),
-            Note("Effects target the current selection or the entire clip. Preview does not change the timeline."),
-            _effectType, WaveRow(gain, target, threshold, ratio, makeup, cutoff, notch, curve), mains, _effectHint, _applyEffect));
+        return Card(RustyUi.Pair(WaveStack(_effectType, gain, target, compressor, cutoff, mains, curve, _effectHint),
+            RustyUi.Inset(WaveStack(_effectRange, _applyEffect, Note("Preview leaves the timeline unchanged."))), 620));
     }
 
     private void UpdateEffectScope()
     {
-        _applyNoise.IsEnabled = _clip is { Frames: > 0 };
-        _applyEffect.IsEnabled = _applyNoise.IsEnabled && (_effectType.SelectedIndex != 11 || _clip?.Channels == 2);
+        bool hasAudio = _clip is { Frames: > 0 };
+        _applyNoise.IsEnabled = hasAudio;
+        _applyEffect.IsEnabled = hasAudio && (_effectType.SelectedIndex != 11 || _clip?.Channels == 2);
         _effectHint.Text = _effectType.SelectedIndex switch
         {
             0 => "Float edits can exceed 0 dBFS. Check peaks before integer or lossy export.",
@@ -588,8 +611,9 @@ public sealed partial class MainWindow
         int frames = whole ? clip.Frames : _end - _start;
         bool validRate = double.IsFinite(_rate.Value) && _rate.Value == Math.Truncate(_rate.Value);
         _convertControls.IsEnabled = validRate && (_rate.Value != clip.Rate || channels != clip.Channels);
-        _saveControls.IsEnabled = validRate && frames > 0 && SupportsWaveRate(_rate.Value);
-        if (!_saveControls.IsEnabled)
+        bool canSave = validRate && frames > 0 && SupportsWaveRate(_rate.Value);
+        _saveControls.IsEnabled = canSave;
+        if (!canSave)
         {
             _conversionDetails.Text = frames == 0 ? "No audio to save." : "Choose a supported whole-number rate or use Presets.";
             return;
@@ -687,18 +711,27 @@ public sealed partial class MainWindow
             GoTo(3);
             await GuardAsync(SaveAsync);
         });
-        return Card(WaveStack(Heading("Render a new file"),
-            Note("Save exports the selected range or whole clip without overwriting files. Convert timeline instead changes only the rate and layout of the whole in-memory clip."),
-            format, WaveRow(_rate, _commonRates), _layout, guidance, WaveRow(_selectionOnly, dither, bitrate), _conversionDetails,
-            _outputName, _renderName, _saveControls, _convertControls, _lastSaved));
+        var settings = Card(WaveStack(format, RustyUi.Pair(_rate, _commonRates, 268), _layout, dither, bitrate, guidance));
+        var destination = Card(WaveStack(Heading("Export a new file"), _selectionOnly, _conversionDetails,
+            _outputName, _renderName, _saveControls, Note("Existing files are never overwritten.")));
+        var conversion = RustyUi.Inset(RustyUi.Pair(
+            Note("Convert timeline changes the rate and layout of the whole clip in memory. It does not save a file."),
+            _convertControls, 490, 1.8));
+        return WaveStack(RustyUi.Pair(settings, destination, 640), conversion, _lastSaved);
     }
 
     private void ShowExportResult(Receipt? saved)
     {
         _lastSaved.Children.Clear();
         if (saved == null) return;
-        _lastSaved.Children.Add(Note($"Last export: {saved.Path}\n{saved.Format} · {saved.Frames:N0} frames · {saved.Bytes:N0} bytes"
-            + (saved.Clipped > 0 ? $"\n{saved.Clipped:N0} samples clipped." : "")));
+        _lastSaved.Children.Add(Heading("Last export"));
+        var path = Note(saved.Path);
+        path.IsTextSelectionEnabled = true;
+        _lastSaved.Children.Add(path);
+        _lastSaved.Children.Add(Note(saved.Format));
+        _lastSaved.Children.Add(RustyUi.Cells((Note("Frames"), 1), (RustyUi.Cell($"{saved.Frames:N0}", numeric: true), 1.5)));
+        _lastSaved.Children.Add(RustyUi.Cells((Note("Bytes"), 1), (RustyUi.Cell($"{saved.Bytes:N0}", numeric: true), 1.5)));
+        if (saved.Clipped > 0) _lastSaved.Children.Add(Note($"{saved.Clipped:N0} samples clipped."));
         _lastSaved.Children.Add(ActionButton("Show in folder", async () =>
         {
             var file = await StorageFile.GetFileFromPathAsync(saved.Path);
@@ -725,12 +758,21 @@ public sealed partial class MainWindow
         _history.Children.Clear();
         _undoButton.IsEnabled = current.Index > 0;
         _redoButton.IsEnabled = current.Index + 1 < current.History.Length;
+        _history.Children.Add(Heading($"Revision {current.Index + 1} of {current.History.Length}"));
         _history.Children.Add(Note("Choose a revision to restore it. A new edit removes later redo steps."));
-        var list = new ListView { MaxHeight = 260 };
+        var list = new ListView { MaxHeight = 380, ItemContainerStyle = StyleFor("ResultItem") };
         AutomationProperties.SetName(list, "Wave revisions");
         for (int i = 0; i < current.History.Length; i++)
-            list.Items.Add($"{i + 1}. {current.History[i]}{(i == current.Index ? "   ·   Current" : "")}");
+        {
+            var number = RustyUi.Cell((i + 1).ToString(), numeric: true, muted: true);
+            number.MinWidth = 22;
+            var text = Note(current.History[i]);
+            var entry = Row(number, text, i == current.Index ? RustyUi.Badge("Current") : new Grid());
+            AutomationProperties.SetName(entry, $"Revision {i + 1}: {text.Text}{(i == current.Index ? ", current" : "")}");
+            list.Items.Add(entry);
+        }
         list.SelectedIndex = current.Index;
+        list.Loaded += (_, _) => { if (list.SelectedItem != null) list.ScrollIntoView(list.SelectedItem); };
         _history.Children.Add(list);
         _history.Children.Add(ActionButton("Restore selected revision", () => GoRevisionAsync(list.SelectedIndex)));
     }
