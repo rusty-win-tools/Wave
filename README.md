@@ -89,6 +89,13 @@ Wave is a single-clip editor, not a multitrack recorder. Each decoded or convert
 
 Decoding, edits, previews and export run on workers. **Cancel** stops pending work without committing an edit. If opening a file fails, the previous timeline stays available. Edits, noise prints and the audio clipboard are not saved between sessions. Export the whole clip before closing or replacing it; a selection-only export does not mark the full timeline as saved.
 
+## App updates
+
+**App updates > Check for updates** compares this copy with the latest stable release on GitHub.
+Turn on **Check automatically** for daily checks while the app is open and an in-app notice for each new version.
+Checks are optional and off by default. They request only this app's public release address, never upload
+your files or install anything. Check preferences and results are saved locally.
+
 ## Worksets and offline guide
 
 Open **Worksets** from the sidebar or press **Ctrl+Alt+J**. Search page names,
